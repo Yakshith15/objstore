@@ -2,13 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
+	"crypto/sha256"
 	"io"
+	"path/filepath"
 
 	"github.com/Yakshith15/objstore/internal/meta"
 )
-
-var errNotImplemented = errors.New("not implemented yet")
 
 // staged is an upload whose bytes are safely in a temp file but not yet visible.
 type staged struct {
@@ -25,10 +24,35 @@ type staged struct {
 //   - Flush the file only after the last byte is written.
 //   - Always close the file.
 //   - If anything fails, remove the temp file and return the error.
-//
-// Useful: s.disk.CreateTemp, crypto/sha256, io.Copy, io.MultiWriter.
 func (s *Store) writeTemp(body io.Reader) (staged, error) {
-	return staged{}, errNotImplemented
+	// step 1: create a file in tmp/ with CreateTemp
+	f, err := s.disk.CreateTemp(s.tmpDir())
+	if err != nil {
+		return staged{}, err
+	}
+
+	// step 2: copy the body into the file and the hash at the same time
+	hash := sha256.New()
+	size, err := io.Copy(io.MultiWriter(f, hash), body)
+
+	// step 3: flush the file's bytes to disk with f.Sync, if the copy worked
+	if err == nil {
+		err = f.Sync()
+	}
+
+	// step 4: close the file, even after a failure, and keep the first error
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+
+	// if any step failed: remove the file, return the error
+	if err != nil {
+		s.disk.Remove(f.Name())
+		return staged{}, err
+	}
+
+	// step 5: build staged (path, hash, size) and return it
+	return staged{path: f.Name(), hash: [32]byte(hash.Sum(nil)), size: size}, nil
 }
 
 // publish moves a staged upload to its final blob name and makes that name survive
@@ -36,12 +60,18 @@ func (s *Store) writeTemp(body io.Reader) (staged, error) {
 //
 //   - Always rename, even if the blob already exists: the bytes are the same, and it
 //     repairs a blob that has gone bad.
-//   - Think about which folder has to be flushed: the one the file left, or the one
-//     it arrived in?
-//
-// Useful: s.blobPath, s.disk.Rename, s.disk.SyncDir, filepath.Dir.
+//   - Flush the folder the file arrived in, because that is where the new name is.
 func (s *Store) publish(up staged) error {
-	return errNotImplemented
+	// step 1: find the final path with s.blobPath(up.hash)
+	path := s.blobPath(up.hash)
+
+	// step 2: rename the temp file to it with s.disk.Rename; if that fails, return the error
+	if err := s.disk.Rename(up.path, path); err != nil {
+		return err
+	}
+
+	// step 3: sync the folder it arrived in with s.disk.SyncDir, and return its error if it fails
+	return s.disk.SyncDir(filepath.Dir(path))
 }
 
 // Put stores body as the newest version of bucket/key. When it returns without an
@@ -51,8 +81,31 @@ func (s *Store) publish(up staged) error {
 //   - Hold s.gcLock.RLock from before publish until after s.index.Add, but not
 //     during writeTemp: a slow upload must not block garbage collection.
 //   - If publish fails, remove the temp file.
-//   - If s.index.Add fails, leave the blob alone. Can you see why deleting it could
-//     lose somebody else's data?
+//   - If s.index.Add fails, leave the blob alone: another object may share it. If
+//     none does, garbage collection removes it later.
 func (s *Store) Put(ctx context.Context, bucket, key, contentType string, body io.Reader) (meta.Object, error) {
-	return meta.Object{}, errNotImplemented
+	// step 1: call writeTemp; if it fails, return the error
+	up, err := s.writeTemp(body)
+	if err != nil {
+		return meta.Object{}, err
+	}
+
+	// step 2: take the shared lock, and use defer to release it when we're done
+	s.gcLock.RLock()
+	defer s.gcLock.RUnlock()
+
+	// step 3: call publish; if it fails, remove the temp file and return the error
+	if err := s.publish(up); err != nil {
+		s.disk.Remove(up.path)
+		return meta.Object{}, err
+	}
+
+	// step 4: build the Object and save the row with s.index.Add
+	return s.index.Add(ctx, meta.Object{
+		Bucket:      bucket,
+		Key:         key,
+		Hash:        up.hash,
+		Size:        up.size,
+		ContentType: contentType,
+	})
 }
