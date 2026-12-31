@@ -3,9 +3,11 @@ package api
 
 import (
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"net/http"
 
+	"github.com/Yakshith15/objstore/internal/meta"
 	"github.com/Yakshith15/objstore/internal/store"
 )
 
@@ -31,6 +33,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		a.handlePut(w, r, bucket, key, fileType)
+	case http.MethodGet, http.MethodHead:
+		a.handleGet(w, r, bucket, key)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -45,4 +49,28 @@ func (a *API) handlePut(w http.ResponseWriter, r *http.Request, bucket, key, fil
 	}
 	w.Header().Set("ETag", `"`+hex.EncodeToString(obj.Hash[:])+`"`)
 	w.WriteHeader(http.StatusCreated)
+}
+
+func (a *API) handleGet(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	// step 1: call a.store.Get
+	obj, file, err := a.store.Get(r.Context(), bucket, key)
+	// step 2: if the error is meta.ErrNotFound, reply 404
+	// step 3: if it's any other error, log it and reply 500
+	if err != nil {
+		if errors.Is(err, meta.ErrNotFound) {
+			http.Error(w, "object not found", http.StatusNotFound)
+			return
+		} else {
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+			slog.Error("failed to get object", "bucket", bucket, "key", key, "error", err)
+			return
+		}
+	}
+	// step 4: use defer to close the file
+	defer file.Close()
+	// step 5: set the Content-Type and ETag headers
+	w.Header().Set("ETag", `"`+hex.EncodeToString(obj.Hash[:])+`"`)
+	w.Header().Set("Content-Type", obj.ContentType)
+	// step 6: send the file with http.ServeContent
+	http.ServeContent(w, r, key, obj.CreatedAt, file)
 }

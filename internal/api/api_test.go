@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,7 +18,12 @@ import (
 
 func newServer(t *testing.T) http.Handler {
 	t.Helper()
-	s, err := store.Open(t.TempDir(), "node-1")
+	return newServerIn(t, t.TempDir())
+}
+
+func newServerIn(t *testing.T, dir string) http.Handler {
+	t.Helper()
+	s, err := store.Open(dir, "node-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,3 +75,68 @@ func TestUploadErrors(t *testing.T) {
 type brokenReader struct{}
 
 func (brokenReader) Read([]byte) (int, error) { return 0, errors.New("secret detail") }
+
+// send makes one request. Headers are given as name, value pairs.
+func send(srv http.Handler, method, path, body string, headers ...string) *httptest.ResponseRecorder {
+	r := httptest.NewRequestWithContext(context.Background(), method, path, strings.NewReader(body))
+	for i := 0; i < len(headers); i += 2 {
+		r.Header.Set(headers[i], headers[i+1])
+	}
+	w := httptest.NewRecorder()
+	srv.ServeHTTP(w, r)
+	return w
+}
+
+func TestDownload(t *testing.T) {
+	srv := newServer(t)
+	send(srv, "PUT", "/o/test/hello.txt", "old")
+	etag := send(srv, "PUT", "/o/test/hello.txt", "hello objstore", "Content-Type", "text/plain").Header().Get("ETag")
+
+	tests := []struct {
+		name, method string
+		headers      []string
+		status       int
+		body         string
+	}{
+		{"whole file, newest version", "GET", nil, 200, "hello objstore"},
+		{"details only", "HEAD", nil, 200, ""},
+		{"a slice", "GET", []string{"Range", "bytes=6-8"}, 206, "obj"},
+		{"client already has it", "GET", []string{"If-None-Match", etag}, 304, ""},
+	}
+	for _, tt := range tests {
+		w := send(srv, tt.method, "/o/test/hello.txt", "", tt.headers...)
+		if w.Code != tt.status || w.Body.String() != tt.body {
+			t.Errorf("%s: got %d %q, want %d %q", tt.name, w.Code, w.Body, tt.status, tt.body)
+		}
+		if got := w.Header().Get("ETag"); got != etag {
+			t.Errorf("%s: got ETag %s, want %s", tt.name, got, etag)
+		}
+		if got := w.Header().Get("Content-Type"); tt.status != 304 && got != "text/plain" {
+			t.Errorf("%s: got Content-Type %q, want text/plain", tt.name, got)
+		}
+	}
+	if got := send(srv, "HEAD", "/o/test/hello.txt", "").Header().Get("Content-Length"); got != "14" {
+		t.Errorf("HEAD: got Content-Length %q, want 14", got)
+	}
+}
+
+func TestDownloadErrors(t *testing.T) {
+	dir := t.TempDir()
+	srv := newServerIn(t, dir)
+	if w := send(srv, "GET", "/o/test/nope.txt", ""); w.Code != http.StatusNotFound {
+		t.Errorf("missing object: got status %d, want 404", w.Code)
+	}
+
+	// The row exists but its blob is gone. That is our fault, so it must not be a 404.
+	send(srv, "PUT", "/o/test/hello.txt", "hello")
+	blobs, err := filepath.Glob(filepath.Join(dir, "blobs", "*", "*"))
+	if err != nil || len(blobs) != 1 {
+		t.Fatalf("got blobs %v, error %v", blobs, err)
+	}
+	if err := os.Remove(blobs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if w := send(srv, "GET", "/o/test/hello.txt", ""); w.Code != http.StatusInternalServerError {
+		t.Errorf("missing blob: got status %d, want 500", w.Code)
+	}
+}
