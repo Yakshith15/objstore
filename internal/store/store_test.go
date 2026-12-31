@@ -8,7 +8,7 @@ import (
 
 func TestOpenRemovesLeftoverTempFiles(t *testing.T) {
 	dir := t.TempDir()
-	s, err := Open(dir, "node-1")
+	s, err := Open(dir, "node-1", 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -17,7 +17,7 @@ func TestOpenRemovesLeftoverTempFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s, err = Open(dir, "node-1")
+	s, err = Open(dir, "node-1", 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"io"
+	"os"
 	"path/filepath"
 
 	"github.com/Yakshith15/objstore/internal/meta"
@@ -31,9 +32,11 @@ func (s *Store) writeTemp(body io.Reader) (staged, error) {
 		return staged{}, err
 	}
 
-	// step 2: copy the body into the file and the hash at the same time
+	// step 2: copy the body into the file and the hash at the same time, and stop if
+	// it would go over the storage cap
 	hash := sha256.New()
-	size, err := io.Copy(io.MultiWriter(f, hash), body)
+	capped := &cappedWriter{w: f, usage: &s.usage, extra: s.dbSize()}
+	size, err := io.Copy(io.MultiWriter(capped, hash), body)
 
 	// step 3: flush the file's bytes to disk with f.Sync, if the copy worked
 	if err == nil {
@@ -48,6 +51,7 @@ func (s *Store) writeTemp(body io.Reader) (staged, error) {
 	// if any step failed: remove the file, return the error
 	if err != nil {
 		s.disk.Remove(f.Name())
+		s.usage.release(capped.reserved)
 		return staged{}, err
 	}
 
@@ -66,12 +70,28 @@ func (s *Store) publish(up staged) error {
 	path := s.blobPath(up.hash)
 
 	// step 2: rename the temp file to it with s.disk.Rename; if that fails, return the error
-	if err := s.disk.Rename(up.path, path); err != nil {
+	if err := s.replace(up.path, path); err != nil {
 		return err
 	}
 
 	// step 3: sync the folder it arrived in with s.disk.SyncDir, and return its error if it fails
 	return s.disk.SyncDir(filepath.Dir(path))
+}
+
+// replace renames a temp file to path. If a blob was already there, its space is no
+// longer used.
+func (s *Store) replace(tmp, path string) error {
+	// One at a time, so two uploads of the same bytes don't both think they are first.
+	s.renameLock.Lock()
+	defer s.renameLock.Unlock()
+	old, statErr := os.Stat(path)
+	if err := s.disk.Rename(tmp, path); err != nil {
+		return err
+	}
+	if statErr == nil {
+		s.usage.release(old.Size())
+	}
+	return nil
 }
 
 // Put stores body as the newest version of bucket/key. When it returns without an
@@ -96,7 +116,9 @@ func (s *Store) Put(ctx context.Context, bucket, key, contentType string, body i
 
 	// step 3: call publish; if it fails, remove the temp file and return the error
 	if err := s.publish(up); err != nil {
-		s.disk.Remove(up.path)
+		if s.disk.Remove(up.path) == nil { // it is already gone if only the sync failed
+			s.usage.release(up.size)
+		}
 		return meta.Object{}, err
 	}
 

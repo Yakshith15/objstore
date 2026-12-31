@@ -112,7 +112,7 @@ func (i *spyIndex) Add(ctx context.Context, o meta.Object) (meta.Object, error) 
 
 func newStore(t *testing.T) (*Store, *spyDisk) {
 	t.Helper()
-	s, err := Open(t.TempDir(), "node-1")
+	s, err := Open(t.TempDir(), "node-1", 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}

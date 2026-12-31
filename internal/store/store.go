@@ -24,15 +24,19 @@ type Store struct {
 	index index
 	db    *meta.DB
 
+	usage usage // how much space is used, and the cap
+
 	// gcLock keeps garbage collection away from half-finished uploads (design D6).
 	// Uploads take the shared side (RLock), garbage collection the exclusive side
 	// (Lock).
 	gcLock sync.RWMutex
+
+	renameLock sync.Mutex // see replace
 }
 
 // Open prepares the data folder and opens the database in it. Only one process may
-// use a data folder at a time.
-func Open(dir, node string) (*Store, error) {
+// use a data folder at a time. maxBytes caps the space everything in it may use.
+func Open(dir, node string, maxBytes int64) (*Store, error) {
 	s := &Store{dir: dir, disk: osDisk{}}
 
 	folders := []string{s.tmpDir()}
@@ -61,6 +65,12 @@ func Open(dir, node string) (*Store, error) {
 		}
 	}
 
+	used, err := folderSize(filepath.Join(dir, "blobs"))
+	if err != nil {
+		return nil, fmt.Errorf("measure blobs: %w", err)
+	}
+	s.usage.used, s.usage.max = used, maxBytes
+
 	db, err := meta.Open(filepath.Join(dir, "meta.db"), node)
 	if err != nil {
 		return nil, err
@@ -70,6 +80,11 @@ func Open(dir, node string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// List returns live objects in key order. See meta.DB.List.
+func (s *Store) List(ctx context.Context, bucket, prefix, after string, limit int) ([]meta.Object, error) {
+	return s.db.List(ctx, bucket, prefix, after, limit)
+}
 
 func (s *Store) tmpDir() string { return filepath.Join(s.dir, "tmp") }
 

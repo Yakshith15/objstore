@@ -28,7 +28,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(cfg.DataDir, cfg.Node)
+	st, err := store.Open(cfg.DataDir, cfg.Node, cfg.MaxBytes)
 	if err != nil {
 		return err
 	}
@@ -39,8 +39,7 @@ func run() error {
 	mux.HandleFunc("GET /healthz", ok)
 	mux.HandleFunc("GET /readyz", ok)
 
-	a := api.New(st)
-	mux.Handle("/o/{bucket}/{key...}", a)
+	mux.Handle("/o/", api.New(st).Handler(cfg.Token))
 	srv := &http.Server{Addr: cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -48,7 +47,7 @@ func run() error {
 
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
-	slog.Info("objstore started", "node", cfg.Node, "addr", cfg.Addr, "data", cfg.DataDir)
+	slog.Info("objstore started", "node", cfg.Node, "addr", cfg.Addr, "data", cfg.DataDir, "max_bytes", cfg.MaxBytes)
 
 	select {
 	case err := <-failed:

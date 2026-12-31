@@ -6,17 +6,27 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"unicode/utf8"
 
 	"github.com/Yakshith15/objstore/internal/meta"
 	"github.com/Yakshith15/objstore/internal/store"
 )
 
 type API struct {
-	store *store.Store
+	store    *store.Store
+	pageSize int // most objects in one list reply
 }
 
 func New(s *store.Store) *API {
-	return &API{store: s}
+	return &API{store: s, pageSize: 1000}
+}
+
+// Handler returns all object endpoints, protected by token.
+func (a *API) Handler(token string) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /o/{bucket}", a.handleList)
+	mux.Handle("/o/{bucket}/{key...}", a)
+	return requireToken(token, mux)
 }
 
 func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -24,6 +34,11 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	if bucket == "" || key == "" {
 		http.Error(w, "missing bucket or key", http.StatusBadRequest)
+		return
+	}
+	// Names appear in JSON lists, which can only hold valid text.
+	if !utf8.ValidString(bucket) || !utf8.ValidString(key) {
+		http.Error(w, "bucket and key must be valid UTF-8", http.StatusBadRequest)
 		return
 	}
 	fileType := r.Header.Get("Content-Type")
@@ -43,7 +58,16 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) handlePut(w http.ResponseWriter, r *http.Request, bucket, key, fileType string) {
+	// If the client says how big the upload is, refuse it before it is sent.
+	if !a.store.HasRoom(r.ContentLength) {
+		http.Error(w, "storage is full", http.StatusInsufficientStorage)
+		return
+	}
 	obj, err := a.store.Put(r.Context(), bucket, key, fileType, r.Body)
+	if errors.Is(err, store.ErrFull) {
+		http.Error(w, "storage is full", http.StatusInsufficientStorage)
+		return
+	}
 	if err != nil {
 		slog.Error("upload failed", "bucket", bucket, "key", key, "error", err)
 		http.Error(w, "failed to store object", http.StatusInternalServerError)
@@ -75,6 +99,12 @@ func (a *API) handleGet(w http.ResponseWriter, r *http.Request, bucket, key stri
 	w.Header().Set("Content-Type", obj.ContentType)
 	// step 6: send the file with http.ServeContent
 	http.ServeContent(w, r, key, obj.CreatedAt, file)
+	// step 7: if the bytes turned out to be damaged, cut the connection, so the client
+	// sees a failed download
+	if file.Corrupt() {
+		slog.Error("blob is corrupt", "bucket", bucket, "key", key, "hash", hex.EncodeToString(obj.Hash[:]))
+		panic(http.ErrAbortHandler) // Go's way to drop a connection; the server keeps running
+	}
 }
 
 func (a *API) handleDelete(w http.ResponseWriter, r *http.Request, bucket, key string) {

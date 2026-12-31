@@ -21,16 +21,24 @@ func newServer(t *testing.T) http.Handler {
 	return newServerIn(t, t.TempDir())
 }
 
+const testToken = "test-token"
+
 func newServerIn(t *testing.T, dir string) http.Handler {
 	t.Helper()
-	s, err := store.Open(dir, "node-1")
+	s, err := store.Open(dir, "node-1", 1<<30)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	mux := http.NewServeMux()
-	mux.Handle("/o/{bucket}/{key...}", New(s))
-	return mux
+	return withToken(New(s).Handler(testToken))
+}
+
+// withToken adds the right token to every request, so tests needn't repeat it.
+func withToken(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Set("Authorization", "Bearer "+testToken)
+		next.ServeHTTP(w, r)
+	})
 }
 
 func TestUpload(t *testing.T) {
