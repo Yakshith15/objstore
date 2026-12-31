@@ -35,6 +35,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		a.handlePut(w, r, bucket, key, fileType)
 	case http.MethodGet, http.MethodHead:
 		a.handleGet(w, r, bucket, key)
+	case http.MethodDelete:
+		a.handleDelete(w, r, bucket, key)
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
@@ -73,4 +75,13 @@ func (a *API) handleGet(w http.ResponseWriter, r *http.Request, bucket, key stri
 	w.Header().Set("Content-Type", obj.ContentType)
 	// step 6: send the file with http.ServeContent
 	http.ServeContent(w, r, key, obj.CreatedAt, file)
+}
+
+func (a *API) handleDelete(w http.ResponseWriter, r *http.Request, bucket, key string) {
+	if err := a.store.Delete(r.Context(), bucket, key); err != nil {
+		slog.Error("delete failed", "bucket", bucket, "key", key, "error", err)
+		http.Error(w, "failed to delete object", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

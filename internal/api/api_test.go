@@ -140,3 +140,26 @@ func TestDownloadErrors(t *testing.T) {
 		t.Errorf("missing blob: got status %d, want 500", w.Code)
 	}
 }
+
+func TestDelete(t *testing.T) {
+	srv := newServer(t)
+	send(srv, "PUT", "/o/test/hello.txt", "hello")
+	send(srv, "PUT", "/o/test/other.txt", "hello") // shares the same blob
+
+	for _, attempt := range []string{"first delete", "repeated delete"} {
+		if w := send(srv, "DELETE", "/o/test/hello.txt", ""); w.Code != http.StatusNoContent {
+			t.Errorf("%s: got status %d, want 204", attempt, w.Code)
+		}
+	}
+	if w := send(srv, "GET", "/o/test/hello.txt", ""); w.Code != http.StatusNotFound {
+		t.Errorf("after delete: got status %d, want 404", w.Code)
+	}
+	if w := send(srv, "GET", "/o/test/other.txt", ""); w.Body.String() != "hello" {
+		t.Errorf("other object is damaged: got %d %q", w.Code, w.Body)
+	}
+
+	send(srv, "PUT", "/o/test/hello.txt", "back again")
+	if w := send(srv, "GET", "/o/test/hello.txt", ""); w.Body.String() != "back again" {
+		t.Errorf("after uploading again: got %d %q", w.Code, w.Body)
+	}
+}
