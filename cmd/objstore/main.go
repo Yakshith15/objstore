@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Yakshith15/objstore/internal/api"
 	"github.com/Yakshith15/objstore/internal/config"
 	"github.com/Yakshith15/objstore/internal/store"
 )
@@ -33,11 +34,13 @@ func run() error {
 	}
 	defer st.Close()
 
-	// The object API comes in step 3.
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) }
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", ok)
 	mux.HandleFunc("GET /readyz", ok)
+
+	a := api.New(st)
+	mux.Handle("/o/{bucket}/{key...}", a)
 	srv := &http.Server{Addr: cfg.Addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
