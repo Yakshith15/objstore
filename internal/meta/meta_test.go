@@ -3,6 +3,7 @@ package meta
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -93,5 +94,16 @@ func TestDurabilitySettings(t *testing.T) {
 	}
 	if journal != "wal" || sync != 2 { // 2 is FULL
 		t.Errorf("journal_mode=%s synchronous=%d, want wal and 2", journal, sync)
+	}
+}
+
+func TestOpenWithRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("data", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	open(t, filepath.Join("data", "meta.db"))
+	if _, err := os.Stat(filepath.Join("data", "meta.db")); err != nil {
+		t.Error(err)
 	}
 }

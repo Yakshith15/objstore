@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -39,6 +40,11 @@ type DB struct {
 
 // Open opens the database file, creating it if needed.
 func Open(path, node string) (*DB, error) {
+	// In a file: URL, a relative path's first folder would be read as a host name.
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
 	pragmas := url.Values{"_pragma": {
 		"busy_timeout(5000)",
 		"journal_mode(WAL)",
