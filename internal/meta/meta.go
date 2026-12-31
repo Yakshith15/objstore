@@ -64,7 +64,8 @@ func Open(path, node string) (*DB, error) {
 		db.Close()
 		return nil, fmt.Errorf("create tables: %w", err)
 	}
-	return &DB{sql: db, clock: counterClock{node: node}}, nil
+	now := func() int64 { return time.Now().UnixMilli() }
+	return &DB{sql: db, clock: hybridClock{node: node, now: now}}, nil
 }
 
 func (db *DB) Close() error { return db.sql.Close() }

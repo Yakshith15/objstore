@@ -77,7 +77,7 @@ func TestVersionsKeepRisingAfterReopen(t *testing.T) {
 
 	db = open(t, path)
 	second := add(t, db, Object{Bucket: "b", Key: "k", Hash: [32]byte{2}})
-	if second.Version.Counter <= first.Version.Counter {
+	if !first.Version.Less(second.Version) {
 		t.Errorf("version did not rise: %+v then %+v", first.Version, second.Version)
 	}
 }
